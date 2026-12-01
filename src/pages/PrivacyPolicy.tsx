@@ -17,14 +17,14 @@ const PrivacyPolicy = () => {
       </div>
 
       <div className="max-w-2xl mx-auto px-4 py-8 space-y-6">
-        <p className="text-xs text-muted-foreground italic">Last Updated: March 14, 2026</p>
+        <p className="text-xs text-muted-foreground italic">Last Updated: December 1, 2026</p>
 
         <section className="space-y-3">
           <h2 className="text-primary font-display text-base font-semibold">1. Information We Collect</h2>
           <p className="text-sm text-foreground/80 leading-relaxed">
             Physique Crafters collects information you provide directly, including: name, email address, age, gender,
             height, weight, body measurements, progress photos, nutrition logs, training data, health device data
-            (via Apple Health or Google Fit integration), and messaging content with your coach.
+            (via Apple Health, Health Connect or Fitbit integration), and messaging content with your coach.
           </p>
         </section>
 
@@ -131,13 +131,13 @@ const PrivacyPolicy = () => {
           <h2 className="text-primary font-display text-base font-semibold">10. Health Device Integrations</h2>
           <p className="text-sm text-foreground/80 leading-relaxed">
             Physique Crafters offers optional integrations with third-party health and fitness platforms,
-            including <strong>Fitbit</strong> and <strong>Google Fit</strong>. When you connect a health device or
-            platform, we may access the following data types with your explicit authorization:
+            including <strong>Apple Health</strong>, <strong>Health Connect</strong> and <strong>Fitbit</strong> (through
+            Google Health). When you connect a health device or platform, we may access the following data types
+            with your explicit authorization:
           </p>
           <ul className="text-sm text-foreground/80 leading-relaxed list-disc pl-6 space-y-1">
             <li>Daily step count</li>
-            <li>Heart rate (resting and active)</li>
-            <li>Sleep duration and quality</li>
+            <li>Sleep duration and sleep stages</li>
             <li>Active minutes and activity data</li>
             <li>Calories burned</li>
           </ul>
@@ -181,21 +181,34 @@ const PrivacyPolicy = () => {
         </section>
 
         <section className="space-y-3">
-          <h2 className="text-primary font-display text-base font-semibold">12. Fitbit API Data Disclosure</h2>
+          <h2 className="text-primary font-display text-base font-semibold">12. Fitbit and Google Health Data Disclosure</h2>
           <p className="text-sm text-foreground/80 leading-relaxed">
-            Data accessed via the Fitbit Web API is used solely to support your personalized coaching program.
-            We comply with{" "}
+            Fitbit data is accessed through the Google Health API after you sign in with your Google account and
+            approve access. We request read-only access to two things: your daily step counts and your sleep
+            sessions (duration and sleep stages). We do not write to, change or delete anything in your Fitbit or
+            Google account.
+          </p>
+          <p className="text-sm text-foreground/80 leading-relaxed">
+            This data is used only to show your activity and sleep to you and to your assigned Physique Crafters
+            coach as part of your coaching program. It is never sold, never used for advertising, never used to
+            train generalized AI models, and never shared with third parties except where needed to operate the
+            service securely or where required by law. People at Physique Crafters do not read it other than your
+            coach and administrators providing your coaching, or when needed for security or legal compliance.
+          </p>
+          <p className="text-sm text-foreground/80 leading-relaxed">
+            Our use of information received from Google APIs adheres to the{" "}
             <a
-              href="https://dev.fitbit.com/legal/platform-terms-of-service/"
+              href="https://developers.google.com/terms/api-services-user-data-policy"
               target="_blank"
               rel="noopener noreferrer"
               className="text-primary underline"
             >
-              Fitbit's Platform Terms of Service
+              Google API Services User Data Policy
             </a>
-            . Your Fitbit data is never sold, shared for advertising, or used for any purpose beyond fitness coaching
-            and progress tracking. You may revoke Fitbit access at any time through your Physique Crafters settings
-            or directly through your Fitbit account settings.
+            , including the Limited Use requirements. You may withdraw access at any time by tapping Disconnect
+            under Connected Devices in your Physique Crafters profile, which removes our stored connection keys
+            and withdraws the permission with Google, or from your Google Account's third-party access settings.
+            Previously synced steps and sleep stay in your account until you request deletion.
           </p>
         </section>
 

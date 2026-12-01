@@ -1,62 +1,45 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+// Starts the Fitbit connection. Fitbit data is read through the Google Health
+// API (Google retired the Fitbit Web API on 2026-11-02), so this sends the
+// client to Google sign-in.
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { requireAuthenticatedUser } from "../_shared/auth-utils.ts";
+import {
+  getGoogleHealthConfig,
+  GOOGLE_HEALTH_REDIRECT_URI,
+  GOOGLE_HEALTH_SCOPE_SLEEP,
+  GOOGLE_HEALTH_SCOPE_STEPS,
+  signState,
+} from "../_shared/google-health.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
-};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
-serve(async (req) => {
+Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
   try {
-    // Verify user is authenticated
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: "Missing authorization" }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
+    const auth = await requireAuthenticatedUser(req);
+    if ("error" in auth) return json({ error: auth.error }, auth.status);
 
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_ANON_KEY")!,
-      { global: { headers: { Authorization: authHeader } } }
-    );
+    const config = getGoogleHealthConfig();
+    // 200 so the app can show a friendly "not available yet" message.
+    if (!config) return json({ error: "not_configured" });
 
-    const { data: { user }, error: authErr } = await supabase.auth.getUser();
-    if (authErr || !user) {
-      return new Response(JSON.stringify({ error: "Unauthorized" }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    const clientId = Deno.env.get("FITBIT_CLIENT_ID");
-    if (!clientId) {
-      return new Response(JSON.stringify({ error: "Fitbit not configured" }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    const { redirect_uri } = await req.json();
-
-    // Build Fitbit OAuth URL
-    // State encodes the user ID so the callback can associate the tokens
-    const state = btoa(JSON.stringify({ user_id: user.id }));
-    const scopes = "activity heartrate sleep profile";
-    const authUrl = `https://www.fitbit.com/oauth2/authorize?response_type=code&client_id=${clientId}&redirect_uri=${encodeURIComponent(redirect_uri)}&scope=${encodeURIComponent(scopes)}&state=${encodeURIComponent(state)}&prompt=login%20consent`;
-
-    return new Response(JSON.stringify({ url: authUrl }), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    const state = await signState(auth.user.id, config.stateSecret);
+    const params = new URLSearchParams({
+      response_type: "code",
+      client_id: config.clientId,
+      redirect_uri: GOOGLE_HEALTH_REDIRECT_URI,
+      scope: `${GOOGLE_HEALTH_SCOPE_STEPS} ${GOOGLE_HEALTH_SCOPE_SLEEP}`,
+      access_type: "offline",
+      prompt: "consent",
+      include_granted_scopes: "false",
+      state,
     });
-  } catch (err: any) {
-    console.error(err);
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+
+    return json({ url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}` });
+  } catch (err) {
+    console.error("[fitbit-auth-start]", (err as Error).message);
+    return json({ error: "Could not start the Fitbit connection" }, 500);
   }
 });

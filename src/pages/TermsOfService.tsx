@@ -115,9 +115,9 @@ const TermsOfService = () => {
           <h2 className="text-primary font-display text-base font-semibold">11. Third-Party Health Integrations</h2>
           <p className="text-sm text-foreground/80 leading-relaxed">
             Physique Crafters offers optional integrations with third-party health and fitness platforms including
-            Fitbit and Google Fit. By connecting these services, you authorize Physique Crafters to access specific
-            health and activity data (such as steps, heart rate, sleep, and activity minutes) from the connected
-            platform. You may revoke this authorization at any time through the Settings page in the app or through
+            Apple Health, Health Connect and Fitbit (through Google Health). By connecting these services, you
+            authorize Physique Crafters to access specific health and activity data (such as steps and sleep) from
+            the connected platform. You may revoke this authorization at any time through the Settings page in the app or through
             the connected platform's account settings. Revoking access will immediately delete stored authentication
             tokens. Previously synced data will remain in your account unless you request full data deletion.
           </p>

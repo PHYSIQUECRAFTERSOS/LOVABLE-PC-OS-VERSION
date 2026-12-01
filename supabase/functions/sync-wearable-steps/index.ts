@@ -1,26 +1,12 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { runGoogleHealthSync } from "../_shared/google-health.ts";
+import { authorizeClientAccess } from "../_shared/wearable-auth.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
-
-async function refreshFitbitToken(refreshToken: string, clientId: string, clientSecret: string) {
-  const basicAuth = btoa(`${clientId}:${clientSecret}`);
-  const res = await fetch("https://api.fitbit.com/oauth2/token", {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${basicAuth}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    }),
-  });
-  return await res.json();
-}
 
 async function refreshGoogleToken(refreshToken: string, clientId: string, clientSecret: string) {
   const res = await fetch("https://oauth2.googleapis.com/token", {
@@ -54,6 +40,24 @@ serve(async (req) => {
       });
     }
 
+    // Only the client, their coach, an admin or a backend job may sync a client's data.
+    const access = await authorizeClientAccess(req, supabase, client_id);
+    if (!access.ok) {
+      return new Response(JSON.stringify({ error: access.error }), {
+        status: access.status,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Fitbit is read through Google Health; its keys never leave the backend.
+    if (provider === "fitbit") {
+      const result = await runGoogleHealthSync(supabase, client_id, start_date, end_date, { steps: true, sleep: false });
+      return new Response(JSON.stringify(result.body), {
+        status: result.status,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // Get the stored connection to check token freshness
     let token = access_token;
     const { data: conn } = await supabase
@@ -72,13 +76,7 @@ serve(async (req) => {
         console.log(`Token expired for ${provider}, refreshing...`);
         let refreshResult;
 
-        if (provider === "fitbit") {
-          const cId = Deno.env.get("FITBIT_CLIENT_ID");
-          const cSecret = Deno.env.get("FITBIT_CLIENT_SECRET");
-          if (cId && cSecret) {
-            refreshResult = await refreshFitbitToken(conn.refresh_token, cId, cSecret);
-          }
-        } else if (provider === "google_fit") {
+        if (provider === "google_fit") {
           const cId = Deno.env.get("GOOGLE_FIT_CLIENT_ID");
           const cSecret = Deno.env.get("GOOGLE_FIT_CLIENT_SECRET");
           if (cId && cSecret) {
@@ -113,31 +111,7 @@ serve(async (req) => {
 
     let metrics: Array<{ date: string; steps: number }> = [];
 
-    if (provider === "fitbit") {
-      const res = await fetch(
-        `https://api.fitbit.com/1/user/-/activities/steps/date/${start_date}/${end_date}.json`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const data = await res.json();
-
-      if (data.errors) {
-        console.error("Fitbit API error:", data.errors);
-        await supabase
-          .from("wearable_connections")
-          .update({ sync_status: "error", error_message: data.errors[0]?.message || "API error" })
-          .eq("client_id", client_id)
-          .eq("provider", provider);
-        return new Response(JSON.stringify({ error: "Fitbit API error", details: data.errors }), {
-          status: 400,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-
-      metrics = (data["activities-steps"] || []).map((d: any) => ({
-        date: d.dateTime,
-        steps: parseInt(d.value, 10),
-      }));
-    } else if (provider === "google_fit") {
+    if (provider === "google_fit") {
       const res = await fetch(
         "https://www.googleapis.com/fitness/v1/users/me/dataset:aggregate",
         {

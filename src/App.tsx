@@ -34,6 +34,7 @@ const Analytics = lazy(() => import("./pages/Analytics"));
 const Messages = lazy(() => import("./pages/Messages"));
 const Progress = lazy(() => import("./pages/Progress"));
 const Profile = lazy(() => import("./pages/Profile"));
+const HealthConnectCallback = lazy(() => import("./pages/HealthConnectCallback"));
 const Calendar = lazy(() => import("./pages/Calendar"));
 const Community = lazy(() => import("./pages/Community"));
 const Courses = lazy(() => import("./pages/Courses"));
@@ -103,6 +104,7 @@ const App = () => (
             <Route path="/setup" element={<Setup />} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
             <Route path="/unsubscribe" element={<Unsubscribe />} />
+            <Route path="/health-connect/callback" element={<HealthConnectCallback />} />
             <Route path="/onboarding" element={<ProtectedRoute><RequireNativeApp><Onboarding /></RequireNativeApp></ProtectedRoute>} />
             <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
             <Route path="/training" element={<ProtectedRoute><Training /></ProtectedRoute>} />

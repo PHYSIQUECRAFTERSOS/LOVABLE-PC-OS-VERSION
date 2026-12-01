@@ -337,6 +337,7 @@ const ClientWorkspaceSummary = ({ clientId }: { clientId: string }) => {
   const [stepGoal, setStepGoal] = useState(10000);
   const [stepsLastSynced, setStepsLastSynced] = useState<string | null>(null);
   const [stepsProvider, setStepsProvider] = useState<string | null>(null);
+  const [fitbitNeedsReconnect, setFitbitNeedsReconnect] = useState(false);
   const [stepTrendOpen, setStepTrendOpen] = useState(false);
   const [sleepHistoryOpen, setSleepHistoryOpen] = useState(false);
   const [clientNameForSteps, setClientNameForSteps] = useState("");
@@ -635,6 +636,14 @@ const ClientWorkspaceSummary = ({ clientId }: { clientId: string }) => {
         setStepsProvider(providerLabels[wearConn.provider] || wearConn.provider);
         if (wearConn.last_synced_at) setStepsLastSynced(wearConn.last_synced_at);
       }
+      // Fitbit moved to Google sign-in: flag clients who still have to reconnect.
+      const { data: fitbitConn } = await supabase
+        .from("wearable_connections")
+        .select("sync_status")
+        .eq("client_id", clientId)
+        .eq("provider", "fitbit")
+        .maybeSingle();
+      setFitbitNeedsReconnect(fitbitConn?.sync_status === "reconnect_required");
       const { data: profile } = await supabase
         .from("profiles")
         .select("full_name")
@@ -893,6 +902,9 @@ const ClientWorkspaceSummary = ({ clientId }: { clientId: string }) => {
             </div>
             <span className="text-[10px] font-medium text-foreground tabular-nums">{stepPct}%</span>
           </div>
+          {fitbitNeedsReconnect && (
+            <p className="mt-1.5 text-[10px] font-medium text-destructive">Fitbit needs reconnecting</p>
+          )}
         </button>
 
         <SleepCard onClick={() => setSleepHistoryOpen(true)} clientId={clientId} />

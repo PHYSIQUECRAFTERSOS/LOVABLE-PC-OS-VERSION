@@ -5,9 +5,19 @@ import { useHealthSync } from "@/hooks/useHealthSync";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Activity, RefreshCw, Unplug, Footprints, Watch, Smartphone, AlertCircle } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useToast } from "@/hooks/use-toast";
 import { Capacitor } from "@capacitor/core";
 import { getLocalDateString } from "@/utils/localDate";
@@ -21,17 +31,23 @@ interface WearableConnection {
   sync_status: string;
   last_synced_at: string | null;
   error_message: string | null;
-  access_token: string | null;
 }
+
+/** Fitbit is the only sign-in based device left; it connects through Google Health. */
+const FITBIT = "fitbit";
 
 const HealthIntegrations = () => {
   const { user } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
   const [wearables, setWearables] = useState<WearableConnection[]>([]);
   const [syncingProvider, setSyncingProvider] = useState<string | null>(null);
   const [connectingProvider, setConnectingProvider] = useState<string | null>(null);
+  // Fitbit disclosure shown before Google sign-in. The sign-in link is fetched
+  // while it is open so the Continue tap can open it directly (iOS blocks
+  // pages opened after a wait).
+  const [fitbitDialogOpen, setFitbitDialogOpen] = useState(false);
+  const [fitbitAuthUrl, setFitbitAuthUrl] = useState<string | null>(null);
 
   // Hidden: tap version 5× within 3s to open Sync Activity Log
   const versionTapsRef = useRef<number[]>([]);
@@ -56,111 +72,127 @@ const HealthIntegrations = () => {
     if (!user) return;
     const { data } = await supabase
       .from("wearable_connections")
-      .select("id, provider, sync_status, last_synced_at, error_message, access_token")
+      .select("id, provider, sync_status, last_synced_at, error_message")
       .eq("client_id", user.id);
     setWearables((data as WearableConnection[]) || []);
   }, [user]);
 
   useEffect(() => { fetchWearables(); }, [fetchWearables]);
 
-  // Handle OAuth callback params (code + state from redirect)
+  // Coming back from Google sign-in (same tab or the phone's browser): refresh status.
   useEffect(() => {
-    const code = searchParams.get("code");
-    const state = searchParams.get("state");
-    const oauthProvider = searchParams.get("oauth_provider");
-
-    if (code && state && oauthProvider) {
-      handleOAuthCallback(oauthProvider, code, state);
-      searchParams.delete("code");
-      searchParams.delete("state");
-      searchParams.delete("oauth_provider");
-      setSearchParams(searchParams, { replace: true });
-    }
-  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const handleOAuthCallback = async (provider: string, code: string, state: string) => {
-    setConnectingProvider(provider);
-    try {
-      const fnName = provider === "fitbit" ? "fitbit-auth-callback" : "google-fit-auth-callback";
-      const redirectUri = `${window.location.origin}/profile?oauth_provider=${provider}`;
-
-      const { data, error } = await supabase.functions.invoke(fnName, {
-        body: { code, state, redirect_uri: redirectUri },
-      });
-
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-
-      toast({ title: `${provider === "fitbit" ? "Fitbit" : "Google Fit"} connected!`, description: "Your data is syncing now." });
-      await fetchWearables();
-    } catch (err: any) {
-      console.error(`OAuth callback failed for ${provider}:`, err);
-      toast({ title: "Connection failed", description: err.message, variant: "destructive" });
-    } finally {
-      setConnectingProvider(null);
-    }
-  };
+    const refresh = () => {
+      if (document.visibilityState === "visible") fetchWearables();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [fetchWearables]);
 
   const getWearable = (prov: string) => wearables.find((w) => w.provider === prov);
-  const isReallyConnected = (prov: string) => {
-    const w = getWearable(prov);
-    return w && w.access_token && w.sync_status === "connected";
+  const isReallyConnected = (prov: string) =>
+    prov === FITBIT && getWearable(prov)?.sync_status === "connected";
+  const needsReconnect = (prov: string) =>
+    prov === FITBIT && getWearable(prov)?.sync_status === "reconnect_required";
+
+  // Step 1: show what will be shared and fetch the Google sign-in link.
+  const handleConnectOAuth = async (provider: string) => {
+    if (!user || provider !== FITBIT) return;
+    setFitbitAuthUrl(null);
+    setFitbitDialogOpen(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("fitbit-auth-start", { body: {} });
+      if (error) throw error;
+      if (data?.error === "not_configured") {
+        setFitbitDialogOpen(false);
+        toast({
+          title: "Fitbit isn't available yet",
+          description: "We're finishing an update to the Fitbit connection. Please try again soon.",
+        });
+        return;
+      }
+      if (data?.error || !data?.url) throw new Error(data?.error || "No sign-in link returned");
+      setFitbitAuthUrl(data.url);
+    } catch (err: any) {
+      console.error("Fitbit connect start failed:", err);
+      setFitbitDialogOpen(false);
+      toast({
+        title: "Connection failed",
+        description: "We couldn't start the Fitbit connection. Please try again.",
+        variant: "destructive",
+      });
+    }
   };
 
-  const handleConnectOAuth = async (provider: string) => {
-    if (!user) return;
-    setConnectingProvider(provider);
-    try {
-      const fnName = provider === "fitbit" ? "fitbit-auth-start" : "google-fit-auth-start";
-      const redirectUri = `${window.location.origin}/profile?oauth_provider=${provider}`;
-
-      const { data, error } = await supabase.functions.invoke(fnName, {
-        body: { redirect_uri: redirectUri },
-      });
-
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-
-      window.location.href = data.url;
-    } catch (err: any) {
-      console.error(`OAuth start failed for ${provider}:`, err);
-      const msg = err.message?.includes("not configured")
-        ? `${provider === "fitbit" ? "Fitbit" : "Google Fit"} integration is not set up yet. Contact your coach.`
-        : err.message;
-      toast({ title: "Connection failed", description: msg, variant: "destructive" });
-      setConnectingProvider(null);
+  // Step 2: open Google sign-in. In the phone app it opens in the phone's
+  // browser, because Google does not allow sign-in inside an app screen.
+  const handleContinueToGoogle = () => {
+    if (!fitbitAuthUrl) return;
+    const url = fitbitAuthUrl;
+    setFitbitDialogOpen(false);
+    if (Capacitor.isNativePlatform()) {
+      const opened = window.open(url, "_blank");
+      if (opened === null) window.location.href = url;
+      toast({ title: "Finish in your browser", description: "Approve access, then come back to the app." });
+    } else {
+      setConnectingProvider(FITBIT);
+      window.location.href = url;
     }
   };
 
   const handleDisconnectWearable = async (prov: string) => {
     if (!user) return;
-    await supabase
-      .from("wearable_connections")
-      .delete()
-      .eq("client_id", user.id)
-      .eq("provider", prov);
+    const { data, error } = await supabase.functions.invoke("fitbit-disconnect", { body: {} });
+    if (error || data?.error) {
+      console.error("Fitbit disconnect failed:", error || data?.error);
+      toast({ title: "Couldn't disconnect", description: "Please try again.", variant: "destructive" });
+      return;
+    }
     setWearables((prev) => prev.filter((w) => w.provider !== prov));
     toast({ title: "Disconnected" });
   };
 
   const handleSyncProvider = async (prov: string) => {
-    if (!user) return;
+    if (!user || prov !== FITBIT) return;
     setSyncingProvider(prov);
     try {
-      const w = getWearable(prov);
-      if (!w?.access_token) throw new Error("No access token");
+      const body = {
+        client_id: user.id,
+        provider: prov,
+        start_date: new Date(Date.now() - 7 * 86400000).toLocaleDateString("en-CA"),
+        end_date: getLocalDateString(),
+      };
+      const [steps, sleep] = await Promise.allSettled([
+        supabase.functions.invoke("sync-wearable-steps", { body }),
+        supabase.functions.invoke("sync-wearable-sleep", { body }),
+      ]);
+      const stepsData = steps.status === "fulfilled" && !steps.value.error ? steps.value.data : null;
+      const sleepData = sleep.status === "fulfilled" && !sleep.value.error ? sleep.value.data : null;
 
-      const { data, error } = await supabase.functions.invoke("sync-wearable-steps", {
-        body: {
-          client_id: user.id,
-          provider: prov,
-          access_token: w.access_token,
-          start_date: new Date(Date.now() - 7 * 86400000).toLocaleDateString("en-CA"),
-          end_date: getLocalDateString(),
-        },
-      });
-      if (error) throw error;
-      toast({ title: "Sync complete", description: `${data?.records_synced || 0} days synced` });
+      if (stepsData?.reconnect_required || sleepData?.reconnect_required) {
+        toast({
+          title: "Reconnect Fitbit",
+          description: "Your Fitbit connection expired. Tap Reconnect to keep syncing.",
+          variant: "destructive",
+        });
+      } else if (!stepsData?.success && !sleepData?.success) {
+        throw new Error("We couldn't reach Fitbit. Please try again.");
+      } else {
+        const missing: string[] = [...(stepsData?.missing ?? []), ...(sleepData?.missing ?? [])];
+        const parts = [
+          stepsData?.success && !missing.includes("steps") ? `${stepsData.records_synced || 0} days of steps` : null,
+          sleepData?.success && !missing.includes("sleep") ? `${sleepData.nights_synced || 0} nights of sleep` : null,
+        ].filter(Boolean);
+        toast({
+          title: "Sync complete",
+          description:
+            (parts.length ? `${parts.join(" and ")} synced.` : "Nothing new to sync.") +
+            (missing.length ? ` ${missing.join(" and ")} not shared — reconnect to add.` : ""),
+        });
+      }
       await fetchWearables();
     } catch (err: any) {
       console.error(`Sync failed for ${prov}:`, err);
@@ -241,20 +273,23 @@ const HealthIntegrations = () => {
     description: string,
   ) => {
     const connected = isReallyConnected(prov);
+    const reconnect = needsReconnect(prov);
     const wearable = getWearable(prov);
     const connecting = connectingProvider === prov;
     const syncing = syncingProvider === prov || syncingProvider === "all";
 
     return (
-      <div className="flex items-center justify-between rounded-lg border border-border p-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-secondary">
+      <div className={`flex items-center justify-between gap-3 rounded-lg border p-4 ${reconnect ? "border-destructive/50" : "border-border"}`}>
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-secondary">
             {icon}
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="text-sm font-medium text-foreground">{label}</p>
-            <p className="text-xs text-muted-foreground">
-              {connected
+            <p className={`text-xs ${reconnect ? "text-destructive" : "text-muted-foreground"}`}>
+              {reconnect
+                ? "Fitbit changed how it connects. Tap Reconnect to keep syncing."
+                : connected
                 ? wearable?.last_synced_at
                   ? `Last synced ${formatDistanceToNow(new Date(wearable.last_synced_at), { addSuffix: true })}`
                   : "Connected — awaiting first sync"
@@ -274,8 +309,8 @@ const HealthIntegrations = () => {
               </Button>
             </>
           ) : (
-            <Button size="sm" onClick={() => handleConnectOAuth(prov)} disabled={connecting}>
-              {connecting ? "Connecting..." : "Connect"}
+            <Button size="sm" className="shrink-0" onClick={() => handleConnectOAuth(prov)} disabled={connecting}>
+              {connecting ? "Connecting..." : reconnect ? "Reconnect" : "Connect"}
             </Button>
           )}
         </div>
@@ -362,7 +397,7 @@ const HealthIntegrations = () => {
       <CardHeader>
         <CardTitle className="text-lg">Connected Devices</CardTitle>
         <CardDescription>
-          Connect your health app or wearable to auto-sync steps, heart rate, and more.
+          Connect your health app or wearable to sync steps, sleep, and more.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -370,7 +405,41 @@ const HealthIntegrations = () => {
         {renderNativeHealth()}
 
         {/* OAuth-based integrations (Fitbit only — Google Fit REST API was retired by Google on June 30, 2025) */}
-        {renderOAuthProvider("Fitbit", "fitbit", <Watch className="h-5 w-5 text-foreground" />, "Sync steps, heart rate & sleep via Fitbit")}
+        {renderOAuthProvider("Fitbit", "fitbit", <Watch className="h-5 w-5 text-foreground" />, "Sync steps & sleep via Fitbit")}
+
+        <AlertDialog open={fitbitDialogOpen} onOpenChange={setFitbitDialogOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Connect Fitbit</AlertDialogTitle>
+              <AlertDialogDescription asChild>
+                <div className="space-y-3 text-left text-sm text-muted-foreground">
+                  <p>Fitbit now connects through your Google account. Physique Crafters will only read:</p>
+                  <ul className="list-disc space-y-1 pl-5">
+                    <li>Your daily step counts</li>
+                    <li>Your sleep duration and sleep stages</li>
+                  </ul>
+                  <p>
+                    This is used only to show your progress to you and your coach. It is never sold or used for
+                    advertising, we never change anything in your Fitbit account, and you can disconnect here at
+                    any time.
+                  </p>
+                </div>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                disabled={!fitbitAuthUrl}
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleContinueToGoogle();
+                }}
+              >
+                {fitbitAuthUrl ? "Continue to Google" : "Preparing…"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {!isNativeHealth && (
           <div className="flex items-start gap-2 rounded-lg bg-secondary/50 p-3">

@@ -20,8 +20,7 @@ serve(async (req) => {
       .from("wearable_connections")
       .select("client_id, provider, access_token, refresh_token, token_expires_at")
       .in("provider", ["fitbit", "google_fit"])
-      .eq("sync_status", "connected")
-      .not("access_token", "is", null);
+      .eq("sync_status", "connected");
 
     if (error) throw error;
     if (!connections || connections.length === 0) {
@@ -44,9 +43,13 @@ serve(async (req) => {
         const expiresAt = conn.token_expires_at ? new Date(conn.token_expires_at) : null;
         const tenMinutesFromNow = new Date(Date.now() + 10 * 60 * 1000);
 
-        let accessToken = conn.access_token;
+        // Fitbit keys are stored backend-only and refreshed inside sync-wearable-steps.
+        const isFitbit = conn.provider === "fitbit";
+        if (!isFitbit && !conn.access_token) continue;
 
-        if (expiresAt && expiresAt < tenMinutesFromNow) {
+        let accessToken = isFitbit ? undefined : conn.access_token;
+
+        if (!isFitbit && expiresAt && expiresAt < tenMinutesFromNow) {
           accessToken = await refreshToken(supabase, conn);
           if (!accessToken) {
             await supabase
@@ -82,8 +85,8 @@ serve(async (req) => {
         results.push({
           client_id: conn.client_id,
           provider: conn.provider,
-          status: syncRes.ok ? "success" : "error",
-          error: syncRes.ok ? undefined : syncData.error,
+          status: syncRes.ok && syncData.success !== false ? "success" : "error",
+          error: syncRes.ok && syncData.success !== false ? undefined : syncData.error,
         });
       } catch (err: any) {
         results.push({
@@ -119,15 +122,7 @@ async function refreshToken(supabase: any, conn: any): Promise<string | null> {
     let refreshUrl = "";
     let body = "";
 
-    if (conn.provider === "fitbit") {
-      refreshUrl = "https://api.fitbit.com/oauth2/token";
-      body = new URLSearchParams({
-        grant_type: "refresh_token",
-        refresh_token: conn.refresh_token,
-        client_id: Deno.env.get("FITBIT_CLIENT_ID") || "",
-        client_secret: Deno.env.get("FITBIT_CLIENT_SECRET") || "",
-      }).toString();
-    } else if (conn.provider === "google_fit") {
+    if (conn.provider === "google_fit") {
       refreshUrl = "https://oauth2.googleapis.com/token";
       body = new URLSearchParams({
         grant_type: "refresh_token",

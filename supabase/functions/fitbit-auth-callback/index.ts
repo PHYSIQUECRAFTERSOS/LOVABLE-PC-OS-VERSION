@@ -1,159 +1,123 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+// Finishes the Fitbit (Google Health) connection.
+// Called by the public /health-connect/callback page, which may be open in the
+// phone's browser where the client is not signed in to the app. The caller is
+// identified by the signed, short-lived state token created in fitbit-auth-start.
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
+import { z } from "npm:zod@3";
+import {
+  addDays,
+  exchangeCode,
+  getGoogleHealthConfig,
+  parseGrantedPermissions,
+  PROVIDER,
+  revokeGoogleToken,
+  runGoogleHealthSync,
+  verifyState,
+} from "../_shared/google-health.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
-};
+const BodySchema = z.object({
+  code: z.string().min(1).max(2048),
+  state: z.string().min(1).max(2048),
+});
 
-serve(async (req) => {
+const INITIAL_SYNC_DAYS = 30;
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+
+Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
   try {
-    const { code, state, redirect_uri } = await req.json();
+    const parsed = BodySchema.safeParse(await req.json().catch(() => null));
+    if (!parsed.success) return json({ error: parsed.error.flatten().fieldErrors }, 400);
+    const { code, state } = parsed.data;
 
-    if (!code || !state) {
-      return new Response(JSON.stringify({ error: "Missing code or state" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    const config = getGoogleHealthConfig();
+    if (!config) return json({ success: false, error: "not_configured" });
+
+    const verified = await verifyState(state, config.stateSecret);
+    if (!verified.ok) {
+      return json({ success: false, error: verified.reason === "expired" ? "link_expired" : "invalid_link" });
+    }
+    const userId = verified.userId;
+
+    const exchange = await exchangeCode(code, config.clientId, config.clientSecret);
+    if (!exchange.ok) {
+      console.error("[fitbit-auth-callback] code exchange failed:", exchange.data?.error, exchange.data?.error_description);
+      return json({ success: false, error: "exchange_failed" });
+    }
+    const tokenData = exchange.data;
+    const scopes = String(tokenData.scope ?? "").split(/\s+/).filter(Boolean);
+    const granted = parseGrantedPermissions(scopes);
+
+    if (!granted.steps && !granted.sleep) {
+      await revokeGoogleToken(tokenData.access_token);
+      return json({ success: false, error: "no_permissions" });
     }
 
-    const clientId = Deno.env.get("FITBIT_CLIENT_ID");
-    const clientSecret = Deno.env.get("FITBIT_CLIENT_SECRET");
+    const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const now = new Date().toISOString();
 
-    if (!clientId || !clientSecret) {
-      return new Response(JSON.stringify({ error: "Fitbit not configured" }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    const tokenRow: Record<string, unknown> = {
+      client_id: userId,
+      provider: PROVIDER,
+      access_token: tokenData.access_token,
+      token_expires_at: new Date(Date.now() + (tokenData.expires_in ?? 3600) * 1000).toISOString(),
+      granted_scopes: scopes,
+      updated_at: now,
+    };
+    // Only overwrite the long-lived key when Google sends a new one.
+    if (tokenData.refresh_token) tokenRow.refresh_token = tokenData.refresh_token;
+
+    const { error: tokenErr } = await supabase
+      .from("wearable_tokens")
+      .upsert(tokenRow, { onConflict: "client_id,provider" });
+    if (tokenErr) {
+      console.error("[fitbit-auth-callback] could not store connection:", tokenErr.message);
+      return json({ success: false, error: "store_failed" });
     }
 
-    // Decode state to get user_id
-    let userId: string;
-    try {
-      const decoded = JSON.parse(atob(state));
-      userId = decoded.user_id;
-    } catch {
-      return new Response(JSON.stringify({ error: "Invalid state parameter" }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    // Exchange code for tokens
-    const basicAuth = btoa(`${clientId}:${clientSecret}`);
-    const tokenRes = await fetch("https://api.fitbit.com/oauth2/token", {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${basicAuth}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: redirect_uri || "",
-      }),
-    });
-
-    const tokenData = await tokenRes.json();
-
-    if (!tokenRes.ok || !tokenData.access_token) {
-      console.error("Fitbit token exchange failed:", tokenData);
-      return new Response(JSON.stringify({ error: "Token exchange failed", details: tokenData }), {
-        status: 400,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    // Store tokens in wearable_connections
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-    );
-
-    const expiresAt = new Date(Date.now() + tokenData.expires_in * 1000).toISOString();
-
-    const { error: upsertErr } = await supabase
-      .from("wearable_connections")
-      .upsert(
-        {
-          client_id: userId,
-          provider: "fitbit",
-          access_token: tokenData.access_token,
-          refresh_token: tokenData.refresh_token,
-          token_expires_at: expiresAt,
-          sync_status: "connected",
-          error_message: null,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "client_id,provider" }
-      );
-
-    if (upsertErr) {
-      console.error("Failed to store tokens:", upsertErr);
-      return new Response(JSON.stringify({ error: "Failed to store connection" }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    // Immediately sync last 7 days of step data
-    try {
-      const end = new Date().toISOString().split("T")[0];
-      const start = new Date(Date.now() - 7 * 86400000).toISOString().split("T")[0];
-
-      const stepsRes = await fetch(
-        `https://api.fitbit.com/1/user/-/activities/steps/date/${start}/${end}.json`,
-        { headers: { Authorization: `Bearer ${tokenData.access_token}` } }
-      );
-      const stepsData = await stepsRes.json();
-      const metrics = (stepsData["activities-steps"] || []).map((d: any) => ({
+    const { error: connErr } = await supabase.from("wearable_connections").upsert(
+      {
         client_id: userId,
-        metric_type: "steps",
-        value: parseInt(d.value, 10),
-        recorded_date: d.dateTime,
-        provider: "fitbit",
-        created_at: new Date().toISOString(),
-      }));
-
-      if (metrics.length > 0) {
-        await supabase
-          .from("client_health_metrics")
-          .upsert(metrics, { onConflict: "client_id,metric_type,recorded_date,provider" });
-
-        // Also sync to daily_health_metrics
-        const dhmRows = metrics.map((m: any) => ({
-          user_id: userId,
-          metric_date: m.recorded_date,
-          steps: m.value,
-          source: "fitbit",
-          synced_at: new Date().toISOString(),
-        }));
-        await supabase
-          .from("daily_health_metrics")
-          .upsert(dhmRows, { onConflict: "user_id,metric_date" });
-      }
-
-      // Update last_synced_at
-      await supabase
-        .from("wearable_connections")
-        .update({ last_synced_at: new Date().toISOString() })
-        .eq("client_id", userId)
-        .eq("provider", "fitbit");
-    } catch (syncErr) {
-      console.error("Initial sync failed (non-blocking):", syncErr);
+        provider: PROVIDER,
+        access_token: null,
+        refresh_token: null,
+        token_expires_at: null,
+        sync_status: "connected",
+        error_message: null,
+        updated_at: now,
+      },
+      { onConflict: "client_id,provider" },
+    );
+    if (connErr) {
+      console.error("[fitbit-auth-callback] could not store status:", connErr.message);
+      return json({ success: false, error: "store_failed" });
     }
 
-    return new Response(
-      JSON.stringify({ success: true, fitbit_user_id: tokenData.user_id }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } }
-    );
-  } catch (err: any) {
-    console.error(err);
-    return new Response(JSON.stringify({ error: err.message }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    // First sync. The server does not know the client's time zone, so the range
+    // ends tomorrow (UTC): Google groups by the client's own calendar day.
+    let synced = { steps: 0, nights: 0 };
+    try {
+      const todayUtc = now.slice(0, 10);
+      const result = await runGoogleHealthSync(
+        supabase,
+        userId,
+        addDays(todayUtc, -INITIAL_SYNC_DAYS),
+        addDays(todayUtc, 1),
+        { steps: true, sleep: true },
+      );
+      synced = { steps: result.body.records_synced ?? 0, nights: result.body.nights_synced ?? 0 };
+    } catch (err) {
+      console.error("[fitbit-auth-callback] initial sync failed (connection kept):", (err as Error).message);
+    }
+
+    return json({ success: true, granted, synced });
+  } catch (err) {
+    console.error("[fitbit-auth-callback]", (err as Error).message);
+    return json({ success: false, error: "unexpected" }, 500);
   }
 });

@@ -8,6 +8,20 @@
       "when": 1793338481581,
       "tag": "0000_calendar_exact_workout_names",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796103443967,
+      "tag": "0001_create_wearable_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796103461778,
+      "tag": "0002_allow_reconnect_required_status",
+      "breakpoints": true
     }
   ]
 }

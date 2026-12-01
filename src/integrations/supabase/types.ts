@@ -7481,6 +7481,42 @@ export type Database = {
         }
         Relationships: []
       }
+      wearable_tokens: {
+        Row: {
+          access_token: string
+          client_id: string
+          created_at: string
+          granted_scopes: string[]
+          id: string
+          provider: string
+          refresh_token: string | null
+          token_expires_at: string | null
+          updated_at: string
+        }
+        Insert: {
+          access_token: string
+          client_id: string
+          created_at?: string
+          granted_scopes?: string[]
+          id?: string
+          provider: string
+          refresh_token?: string | null
+          token_expires_at?: string | null
+          updated_at?: string
+        }
+        Update: {
+          access_token?: string
+          client_id?: string
+          created_at?: string
+          granted_scopes?: string[]
+          id?: string
+          provider?: string
+          refresh_token?: string | null
+          token_expires_at?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
       weekly_calorie_suggestions: {
         Row: {
           biofeedback_factors: Json | null

@@ -1,5 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { runGoogleHealthSync } from "../_shared/google-health.ts";
+import { authorizeClientAccess } from "../_shared/wearable-auth.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -24,19 +26,6 @@ interface SleepNight {
   awake_minutes?: number;
   bedtime_at?: string | null;
   wake_at?: string | null;
-}
-
-async function refreshFitbitToken(refreshToken: string, clientId: string, clientSecret: string) {
-  const basicAuth = btoa(`${clientId}:${clientSecret}`);
-  const res = await fetch("https://api.fitbit.com/oauth2/token", {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${basicAuth}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken }),
-  });
-  return await res.json();
 }
 
 async function refreshGoogleToken(refreshToken: string, clientId: string, clientSecret: string) {
@@ -73,6 +62,24 @@ serve(async (req) => {
       });
     }
 
+    // Only the client, their coach, an admin or a backend job may sync a client's data.
+    const access = await authorizeClientAccess(req, supabase, client_id);
+    if (!access.ok) {
+      return new Response(JSON.stringify({ error: access.error }), {
+        status: access.status,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Fitbit is read through Google Health; its keys never leave the backend.
+    if (provider === "fitbit") {
+      const result = await runGoogleHealthSync(supabase, client_id, start_date, end_date, { steps: false, sleep: true });
+      return new Response(JSON.stringify(result.body), {
+        status: result.status,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const { data: conn } = await supabase
       .from("wearable_connections")
       .select("access_token, refresh_token, token_expires_at")
@@ -84,11 +91,7 @@ serve(async (req) => {
       if (!access_token) access_token = conn.access_token;
       if (conn.token_expires_at && new Date(conn.token_expires_at) < new Date() && conn.refresh_token) {
         let refreshed;
-        if (provider === "fitbit") {
-          const cId = Deno.env.get("FITBIT_CLIENT_ID");
-          const cSecret = Deno.env.get("FITBIT_CLIENT_SECRET");
-          if (cId && cSecret) refreshed = await refreshFitbitToken(conn.refresh_token, cId, cSecret);
-        } else if (provider === "google_fit") {
+        if (provider === "google_fit") {
           const cId = Deno.env.get("GOOGLE_FIT_CLIENT_ID");
           const cSecret = Deno.env.get("GOOGLE_FIT_CLIENT_SECRET");
           if (cId && cSecret) refreshed = await refreshGoogleToken(conn.refresh_token, cId, cSecret);
@@ -119,38 +122,7 @@ serve(async (req) => {
 
     const nights: SleepNight[] = [];
 
-    if (provider === "fitbit") {
-      // /1.2/user/-/sleep/date/{startDate}/{endDate}.json
-      const res = await fetch(
-        `https://api.fitbit.com/1.2/user/-/sleep/date/${start_date}/${end_date}.json`,
-        { headers: { Authorization: `Bearer ${access_token}` } }
-      );
-      const data = await res.json();
-      if (data.errors) {
-        console.error("Fitbit sleep error:", data.errors);
-        return new Response(JSON.stringify({ error: "Fitbit API error", details: data.errors }), {
-          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-      for (const log of data.sleep || []) {
-        const dateOfSleep: string = log.dateOfSleep; // YYYY-MM-DD (wake date)
-        const totalMin: number = log.minutesAsleep ?? Math.round((log.duration || 0) / 60000);
-        const inBed: number = log.timeInBed ?? 0;
-        const summary = log.levels?.summary || {};
-        nights.push({
-          date: dateOfSleep,
-          total_minutes: totalMin,
-          in_bed_minutes: inBed,
-          asleep_minutes: log.minutesAsleep ?? totalMin,
-          deep_minutes: summary.deep?.minutes ?? 0,
-          rem_minutes: summary.rem?.minutes ?? 0,
-          light_minutes: summary.light?.minutes ?? 0,
-          awake_minutes: summary.wake?.minutes ?? log.minutesAwake ?? 0,
-          bedtime_at: log.startTime || null,
-          wake_at: log.endTime || null,
-        });
-      }
-    } else if (provider === "google_fit") {
+    if (provider === "google_fit") {
       // Google Fit sleep sessions
       const startMs = new Date(start_date).getTime();
       const endMs = new Date(new Date(end_date).getTime() + 86400000).getTime();
