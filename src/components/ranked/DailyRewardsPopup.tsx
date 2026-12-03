@@ -65,9 +65,6 @@ const DailyRewardsPopup = () => {
     const checkDailyRewards = async () => {
       const yesterday = toLocalDateString(subDays(new Date(), 1));
 
-      // Mark as seen FIRST to prevent repeated popups even if query fails
-      localStorage.setItem(storageKey, today);
-
       const db = supabase as any;
       const { data, error } = await db
         .from("xp_transactions")
@@ -76,7 +73,12 @@ const DailyRewardsPopup = () => {
         .in("transaction_type", EVAL_TX_TYPES)
         .ilike("description", `%${yesterday}%`);
 
+      // Yesterday isn't scored yet (scoring runs overnight) or the lookup
+      // failed: leave it unmarked so the next app open checks again.
       if (error || !data || data.length === 0) return;
+
+      // Scored — mark as seen so the popup shows only once per day.
+      localStorage.setItem(storageKey, today);
 
       // Filter out the 0 XP dedup marker from display
       const displayTxs = data.filter(

@@ -22,6 +22,13 @@
       "when": 1796103461778,
       "tag": "0002_allow_reconnect_required_status",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796318627587,
+      "tag": "0003_move_daily_xp_evaluation_later",
+      "breakpoints": true
     }
   ]
 }
