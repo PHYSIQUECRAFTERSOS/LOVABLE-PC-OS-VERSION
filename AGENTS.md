@@ -9,3 +9,8 @@
 - The connect flow is authenticated by the HMAC-signed state from `fitbit-auth-start`, not a session. Why: on the phone app Google sign-in runs in the system browser, where the client is not signed in.
 - Pure Google Health logic (state signing, date and response mapping) stays in `google-health-core.ts` with no Deno or npm imports. Why: Vitest imports it from `src/test/googleHealth.test.ts`.
 - Wearable sync functions must call `authorizeClientAccess` before touching a client's data. Why: they run with the service role and take a client ID from the request.
+
+## Ranked XP
+
+- Nightly nutrition scoring rules live in `supabase/functions/_shared/xp-scoring-core.ts` (pure, no Deno or npm imports) and must match `src/utils/resolveDayType.ts`. Why: the tracker and the scorer must agree on training vs rest day, and Vitest imports the core from `src/test/xpScoring.test.ts`.
+- Accessory workouts (`workouts.is_accessory`) never make a training day, earn no XP and cost none when missed. Why: they are vacuums and stretches, not training.

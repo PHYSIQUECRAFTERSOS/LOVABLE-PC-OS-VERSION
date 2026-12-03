@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { isAccessoryEvent, isTrainingDay, resolveTargets, scoreNutrition } from "../_shared/xp-scoring-core.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -319,10 +320,11 @@ async function calculatePlacementScore(db: any, clientId: string, startDate: str
   for (const date of dates) {
     const { data: target } = await db
       .from("nutrition_targets")
-      .select("calories")
+      .select("calories, protein, carbs, fat, rest_calories, rest_protein, rest_carbs, rest_fat")
       .eq("client_id", clientId)
       .lte("effective_date", date)
       .order("effective_date", { ascending: false })
+      .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
 
@@ -337,7 +339,14 @@ async function calculatePlacementScore(db: any, clientId: string, startDate: str
 
     if (!logs || logs.length === 0) continue;
     const totalCals = logs.reduce((s: number, l: any) => s + (l.calories || 0), 0);
-    if (Math.abs(totalCals - target.calories) <= 150) {
+    const { data: dayWorkouts } = await db
+      .from("calendar_events")
+      .select("id, linked_workout_id, workouts:linked_workout_id(is_accessory)")
+      .or(clientFilter(clientId))
+      .eq("event_type", "workout")
+      .eq("event_date", date);
+    const dayTargets = resolveTargets(target, isTrainingDay(dayWorkouts));
+    if (Math.abs(totalCals - dayTargets.calories) <= 150) {
       nutritionDaysOnTarget++;
     }
   }
@@ -405,36 +414,18 @@ async function normalEvaluation(db: any, clientId: string, evalDate: string, pro
       .maybeSingle();
 
     if (target) {
-      // Day-type-aware target resolution: check if evalDate has a workout
-      const { data: workoutEvents } = await db
+      // Day-type-aware targets. Same rule as the client app (resolveDayType):
+      // accessory workouts (vacuums, stretches) do not make it a training day.
+      const { data: workoutEvents, error: dayTypeErr } = await db
         .from("calendar_events")
-        .select("id")
-        .or(`user_id.eq.${clientId},target_client_id.eq.${clientId}`)
+        .select("id, linked_workout_id, workouts:linked_workout_id(is_accessory)")
+        .or(clientFilter(clientId))
         .eq("event_type", "workout")
-        .eq("event_date", evalDate)
-        .limit(1);
+        .eq("event_date", evalDate);
+      if (dayTypeErr) throw new Error(`day type lookup failed: ${dayTypeErr.message}`);
 
-      const isRestDay = !workoutEvents || workoutEvents.length === 0;
-      const effectiveCals = isRestDay && target.rest_calories != null ? target.rest_calories : target.calories;
-      const effectiveProtein = isRestDay && target.rest_protein != null ? target.rest_protein : target.protein;
-      const effectiveCarbs = isRestDay && target.rest_carbs != null ? target.rest_carbs : target.carbs;
-      const effectiveFat = isRestDay && target.rest_fat != null ? target.rest_fat : target.fat;
-
-      const calDiff = Math.abs(totals.calories - effectiveCals);
-      if (calDiff <= 100) {
-        txBatch.push({ txType: "calories_on_target", base: XP.calories_on_target, desc: `Calories on target (±${calDiff}): ${evalDate}` });
-      } else if (calDiff >= 300) {
-        txBatch.push({ txType: "calories_off_300", base: XP.calories_off_300, desc: `Calories off by ${calDiff}: ${evalDate}` });
-      }
-      if (Math.abs(totals.protein - effectiveProtein) <= 5) {
-        txBatch.push({ txType: "protein_on_target", base: XP.protein_on_target, desc: `Protein on target: ${evalDate}` });
-      }
-      if (Math.abs(totals.carbs - effectiveCarbs) <= 5) {
-        txBatch.push({ txType: "carbs_on_target", base: XP.carbs_on_target, desc: `Carbs on target: ${evalDate}` });
-      }
-      if (Math.abs(totals.fat - effectiveFat) <= 5) {
-        txBatch.push({ txType: "fats_on_target", base: XP.fats_on_target, desc: `Fats on target: ${evalDate}` });
-      }
+      const effective = resolveTargets(target, isTrainingDay(workoutEvents));
+      txBatch.push(...scoreNutrition(totals, effective, evalDate));
     }
   }
 
@@ -465,7 +456,7 @@ async function normalEvaluation(db: any, clientId: string, evalDate: string, pro
   // ── 6. Missed workouts (with cross-check) ─────────────────────
   const { data: missedWorkouts } = await db
     .from("calendar_events")
-    .select("id, linked_workout_id")
+    .select("id, linked_workout_id, workouts:linked_workout_id(is_accessory)")
     .or(clientFilter(clientId))
     .eq("event_date", evalDate)
     .eq("event_type", "workout")
@@ -478,6 +469,9 @@ async function normalEvaluation(db: any, clientId: string, evalDate: string, pro
           .update({ is_completed: true, completed_at: `${evalDate}T23:59:59Z` })
           .eq("id", w.id);
         console.log(`[daily-xp] Auto-fixed calendar event ${w.id} — workout was completed`);
+      } else if (isAccessoryEvent(w)) {
+        // Accessory workouts earn no XP when completed, so missing one costs none.
+        continue;
       } else {
         txBatch.push({ txType: "missed_workout", base: XP.missed_workout, desc: `Missed workout: ${evalDate}` });
       }
@@ -583,17 +577,16 @@ async function normalEvaluation(db: any, clientId: string, evalDate: string, pro
     totalXPChange += finalAmt;
   }
 
-  // Marker transaction for duplicate prevention
-  if (txBatch.length > 0) {
-    await db.from("xp_transactions").insert({
-      user_id: clientId,
-      xp_amount: 0,
-      base_amount: 0,
-      multiplier: 1,
-      transaction_type: "daily_eval",
-      description: `Daily evaluation: ${evalDate}`,
-    });
-  }
+  // Marker transaction for duplicate prevention. Written every time, so a
+  // second run on the same day can never count the streak twice.
+  await db.from("xp_transactions").insert({
+    user_id: clientId,
+    xp_amount: 0,
+    base_amount: 0,
+    multiplier: 1,
+    transaction_type: "daily_eval",
+    description: `Daily evaluation: ${evalDate}`,
+  });
 
   // ── 13. Update ranked_profiles ────────────────────────────────
   const newTotal = Math.max(0, profile.total_xp + totalXPChange);
